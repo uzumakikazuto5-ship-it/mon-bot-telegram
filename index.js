@@ -1,9 +1,25 @@
 const { Telegraf } = require("telegraf");
 const fs = require("fs");
+const nodemailer = require("nodemailer");
 
 const BOT_TOKEN = process.env.BOT_TOKEN;
 const API_TOKEN = process.env.FOOTBALL_DATA_TOKEN;
 const CHAT_ID = process.env.CHAT_ID; // optionnel : ton identifiant Telegram
+
+// Email automatique : destination configurée dans les secrets de l'hébergeur.
+const EMAIL_TO = process.env.EMAIL_TO;
+const SMTP_HOST = process.env.SMTP_HOST;
+const SMTP_PORT = Number(process.env.SMTP_PORT || 465);
+const SMTP_USER = process.env.SMTP_USER;
+const SMTP_PASS = process.env.SMTP_PASS;
+const mailer = EMAIL_TO && SMTP_HOST && SMTP_USER && SMTP_PASS
+  ? nodemailer.createTransport({
+      host: SMTP_HOST,
+      port: SMTP_PORT,
+      secure: SMTP_PORT === 465,
+      auth: { user: SMTP_USER, pass: SMTP_PASS }
+    })
+  : null;
 
 if (!BOT_TOKEN || !API_TOKEN) {
   console.error("Configure BOT_TOKEN et FOOTBALL_DATA_TOKEN.");
@@ -112,11 +128,15 @@ async function apiRequest(path) {
     { headers: { "X-Auth-Token": API_TOKEN } }
   );
 
+  const body = await response.text();
   if (!response.ok) {
-    throw new Error(`API football : HTTP ${response.status} (${path})`);
+    throw new Error(`API football : HTTP ${response.status} (${path}) — ${body.slice(0, 500)}`);
   }
-
-  return response.json();
+  try {
+    return JSON.parse(body);
+  } catch {
+    throw new Error("API football : réponse JSON invalide.");
+  }
 }
 
 // File d'attente : les appels API passent un par un.
@@ -129,6 +149,20 @@ function api(path) {
 }
 
 async function sendAll(message) {
+  // Email indépendant de Telegram : il part même si le jeton Telegram est invalide.
+  if (mailer) {
+    try {
+      await mailer.sendMail({
+        from: SMTP_USER,
+        to: EMAIL_TO,
+        subject: "JARVIS Football — notification",
+        text: message
+      });
+    } catch (e) {
+      console.error("Erreur email :", e.message);
+    }
+  }
+
   for (const chatId of [...state.chats]) {
     try {
       await bot.telegram.sendMessage(chatId, message);
@@ -680,6 +714,9 @@ async function runChecks() {
   }
 }
 
+if (!mailer) {
+  console.warn("Email désactivé : configure SMTP_HOST, SMTP_PORT, SMTP_USER et SMTP_PASS dans les secrets de l'hébergeur.");
+}
 bot.launch(() => console.log("JARVIS démarré."))
   .catch(e => console.error("Erreur Telegram :", e.message));
 
@@ -689,3 +726,4 @@ runChecks();
 process.on("unhandledRejection", e => console.error("Promesse rejetée :", e));
 process.once("SIGINT", () => bot.stop("SIGINT"));
 process.once("SIGTERM", () => bot.stop("SIGTERM"));
+
